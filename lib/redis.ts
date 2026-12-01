@@ -1,6 +1,6 @@
 import { createClient, RESP_TYPES } from "redis";
 
-type RedisClient = ReturnType<typeof createClient>;
+type RedisClient = ReturnType<typeof newClient>;
 type RedisState = { client?: RedisClient; pending?: Promise<RedisClient> };
 const g = globalThis as typeof globalThis & { photoBoothRedis?: RedisState };
 const state = (g.photoBoothRedis ??= {});
