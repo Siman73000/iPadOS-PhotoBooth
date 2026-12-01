@@ -1,66 +1,93 @@
 import { createClient, RESP_TYPES } from "redis";
 
 type RedisClient = ReturnType<typeof createClient>;
+type RedisState = { client?: RedisClient; pending?: Promise<RedisClient> };
+const g = globalThis as typeof globalThis & { photoBoothRedis?: RedisState };
+const state = (g.photoBoothRedis ??= {});
 
-type GlobalRedisState = {
-  redisClient?: RedisClient;
-  connectPromise?: Promise<void>;
-};
+export function redisErrorCode(error: unknown): string {
+  const e = error as { code?: string; message?: string } | undefined;
+  const detail = `${e?.code ?? ""} ${e?.message ?? ""}`;
+  if (/REDIS_CONFIG/.test(detail)) return "REDIS_CONFIG";
+  if (/WRONGPASS|NOAUTH|AUTH failed|invalid username/i.test(detail)) return "REDIS_AUTH";
+  if (/NOPERM|READONLY/i.test(detail)) return "REDIS_PERMISSION";
+  if (/OOM|maxmemory|memory limit/i.test(detail)) return "REDIS_CAPACITY";
+  if (/TLS|SSL|CERT_|certificate|wrong version number/i.test(detail)) return "REDIS_TLS";
+  if (/ENOTFOUND|EAI_AGAIN/i.test(detail)) return "REDIS_DNS";
+  if (/ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH/i.test(detail)) return "REDIS_NETWORK";
+  if (/timeout|timed out|ETIMEDOUT/i.test(detail)) return "REDIS_TIMEOUT";
+  return "REDIS_ERROR";
+}
 
-const globalForRedis = globalThis as unknown as GlobalRedisState;
-
-function getOrCreateRedisClient() {
-  if (globalForRedis.redisClient) return globalForRedis.redisClient;
-
-  const url = process.env.REDIS_URL;
-  if (!url) {
-    throw new Error("Missing REDIS_URL environment variable.");
+function newClient() {
+  const url = process.env.REDIS_URL?.trim();
+  if (!url) throw new Error("REDIS_CONFIG: REDIS_URL is missing");
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { throw new Error("REDIS_CONFIG: invalid URL"); }
+  if (!["redis:", "rediss:"].includes(parsed.protocol) || !parsed.hostname || !parsed.port) {
+    throw new Error("REDIS_CONFIG: expected Redis Cloud URL with hostname and port");
   }
-
-  const client = createClient({ url });
-  client.on("error", (error) => {
-    console.error("Redis Client Error", error);
+  const client = createClient({
+    url,
+    socket: {
+      connectTimeout: 5000,
+      reconnectStrategy: false,
+      ...(parsed.protocol === "rediss:" ? { tls: true as const, servername: parsed.hostname } : {}),
+    },
+    disableOfflineQueue: true,
   });
-
-  globalForRedis.redisClient = client;
+  client.on("error", (error) => console.error("[redis]", redisErrorCode(error)));
   return client;
 }
 
-export async function getRedis() {
-  const client = getOrCreateRedisClient();
+// Bound both handshakes and commands, including commands already sent to Redis.
+// A timed-out connection is discarded so a later request can connect cleanly.
+async function bounded<T>(client: RedisClient, action: () => Promise<T>, ms = 8000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      action(),
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error("Redis operation timed out"));
+          if (state.client === client) state.client = undefined;
+          try { if (client.isOpen) client.destroy(); } catch { /* already closed */ }
+        }, ms);
+      }),
+    ]);
+  } finally { if (timer) clearTimeout(timer); }
+}
 
-  if (!client.isReady) {
-    if (!globalForRedis.connectPromise) {
-      globalForRedis.connectPromise = client
-        .connect()
-        .then(() => undefined)
-        .finally(() => {
-          globalForRedis.connectPromise = undefined;
-        });
-    }
+export async function getRedis(): Promise<RedisClient> {
+  if (state.pending) return state.pending;
+  if (state.client?.isReady) return state.client;
+  const previous = state.client;
+  try { if (previous?.isOpen) previous.destroy(); } catch { /* already closed */ }
+  state.client = undefined;
+  const client = newClient();
+  state.client = client;
+  state.pending = bounded(client, async () => {
+    await client.connect();
+    return client;
+  }).catch((error) => {
+    if (state.client === client) state.client = undefined;
+    try { if (client.isOpen) client.destroy(); } catch { /* already closed */ }
+    throw error;
+  }).finally(() => { state.pending = undefined; });
+  return state.pending;
+}
 
-    await globalForRedis.connectPromise;
-  }
-
-  return client;
+export async function redisCommand<T>(action: (client: RedisClient) => Promise<T>): Promise<T> {
+  const client = await getRedis();
+  return bounded(client, () => action(client));
 }
 
 export async function setBinary(key: string, bytes: Uint8Array, ttlSeconds?: number) {
-  const client = await getRedis();
   const value = Buffer.from(bytes);
-  if (ttlSeconds && ttlSeconds > 0) {
-    await client.set(key, value, { EX: Math.floor(ttlSeconds) });
-  } else {
-    await client.set(key, value);
-  }
+  await redisCommand(client => ttlSeconds ? client.set(key, value, { EX: ttlSeconds }) : client.set(key, value));
 }
 
 export async function getBinary(key: string): Promise<Uint8Array | null> {
-  const client = await getRedis();
-  const binaryClient = client.withTypeMapping({
-    [RESP_TYPES.BLOB_STRING]: Buffer,
-  });
-
-  const value = await binaryClient.get(key);
+  const value = await redisCommand(client => client.withTypeMapping({ [RESP_TYPES.BLOB_STRING]: Buffer }).get(key));
   return value ? new Uint8Array(value) : null;
 }

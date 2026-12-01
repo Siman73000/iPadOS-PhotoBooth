@@ -10,7 +10,7 @@ An iPad-first wedding photo booth built with Next.js, Safari camera APIs, Vercel
 - Three-photo strip mode with automatic countdowns
 - Photo-strip composition rendered in the browser
 - JPEG compression before upload
-- Photos stored directly in Redis as binary chunks
+- Photos stored directly in Redis as atomic binary records
 - QR code generated in the browser for every saved photo
 - QR destination serves the photo from Redis as a downloadable/viewable JPEG
 - Automatic return to the welcome screen after 30 seconds
@@ -25,7 +25,7 @@ An iPad-first wedding photo booth built with Next.js, Safari camera APIs, Vercel
 5. Open the deployment in Safari on the iPad and grant camera permission.
 6. Add the site to the iPad Home Screen for a more app-like booth experience.
 
-The application uses `node-redis` and expects a standard Redis connection URL. Prefer the TLS (`rediss://`) connection string supplied by Redis Cloud for production.
+The application uses `node-redis` and expects a standard Redis connection URL. Use the exact connection string supplied by Redis Cloud, with TLS (`rediss://`) when enabled.
 
 ## Local development
 
@@ -38,9 +38,18 @@ npm run dev
 
 ## Notes about Redis photo storage
 
-The app stores photo bytes directly in Redis. Images are split into 2 MB chunks to keep individual application operations manageable. Redis strings support binary data, so the application stores each chunk as raw bytes rather than base64-encoding the image in the database.
+The app stores each new JPEG and its metadata in a single Redis string (`photo:<uuid>:data`). The value contains a four-byte big-endian metadata length, UTF-8 JSON metadata, then the original JPEG bytes. This is one atomic SET, with an optional expiration. Previously saved chunked photos remain readable by their original QR URLs.
 
-The default client compression target is below 4.0 MB, leaving room under Vercel's 4.5 MB Function request/response limit.
+The client enforces a maximum of 4,000,000 bytes, below the standard Vercel 4.5 MB function payload limit. If needed, it reduces JPEG quality and then dimensions; the server advertises any lower configured limit. The review screen retains the original image if an upload fails.
+
+### Verify your deployment
+
+- In Vercel Project Settings > Environment Variables, set `REDIS_URL` for Production (and Preview if needed). Copy the exact Redis Cloud connection string from the Connect screen. Use `rediss://` only for a TLS-enabled endpoint; use the supplied port and credentials. Redeploy after changing environment variables.
+- Open `https://your-app.vercel.app/api/health`. A successful response is `{"ok":true,"redis":"connected","check":"ping"}`. This verifies connectivity and authentication, but not write permissions.
+- Run `npm run test:deployment -- https://your-app.vercel.app` to POST a small synthetic JPEG and download it again, checking byte-for-byte equality. This creates one ordinary test photo in Redis (it follows your photo expiration policy).
+- If the health check or upload fails, review Vercel Runtime Logs for `[redis]`, `[health]`, or `[photos:save]`. Diagnostic codes include `REDIS_CONFIG`, `REDIS_AUTH`, `REDIS_TLS`, `REDIS_DNS`, `REDIS_NETWORK`, `REDIS_TIMEOUT`, `REDIS_PERMISSION`, `REDIS_CAPACITY`, and `REDIS_ERROR`. Credentials are not printed. Verify endpoint accessibility, TLS settings, ACLs, and free capacity in Redis Cloud.
+
+Uploads are currently publicly accessible as in the original kiosk design. For public production use, protect photo creation with booth authentication or another access control and rate limiting to avoid database abuse; public QR retrieval by UUID remains a separate concern.
 
 For a real wedding, choose a Redis Cloud plan with enough storage and bandwidth for the expected number of photos. `PHOTO_TTL_SECONDS` can be set to automatically expire photos after the wedding, such as `2592000` for 30 days.
 

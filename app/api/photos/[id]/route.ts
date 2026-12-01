@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { getPhoto } from "@/lib/photo-store";
+import { redisErrorCode } from "@/lib/redis";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   try {
@@ -22,7 +24,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       },
     });
   } catch (error) {
-    console.error(error);
+    console.error("[photos:read]", redisErrorCode(error));
     return new NextResponse("Unable to load photo", { status: 500 });
   }
 }

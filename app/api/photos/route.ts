@@ -1,10 +1,19 @@
 import { NextResponse } from "next/server";
 import { savePhoto } from "@/lib/photo-store";
+import { redisErrorCode } from "@/lib/redis";
+import { PHOTO_MAX_BYTES } from "@/lib/photo-limits";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_BYTES = Number(process.env.MAX_PHOTO_BYTES ?? "4200000");
+export const maxDuration = 30;
+const configuredLimit = Number(process.env.MAX_PHOTO_BYTES || PHOTO_MAX_BYTES);
+const MAX_BYTES = Number.isSafeInteger(configuredLimit) && configuredLimit > 0
+  ? Math.min(configuredLimit, PHOTO_MAX_BYTES) : PHOTO_MAX_BYTES;
+
+export function GET() {
+  return NextResponse.json({ maxPhotoBytes: MAX_BYTES }, { headers: { "Cache-Control": "no-store" } });
+}
 
 export async function POST(request: Request) {
   try {
@@ -23,6 +32,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid or oversized photo." }, { status: 413 });
     }
 
+    if (body[0] !== 0xff || body[1] !== 0xd8 || body[body.length - 2] !== 0xff || body[body.length - 1] !== 0xd9) {
+      return NextResponse.json({ error: "Invalid JPEG image." }, { status: 400 });
+    }
+
     const header = request.headers.get("x-photo-metadata");
     if (!header) return NextResponse.json({ error: "Missing photo metadata." }, { status: 400 });
 
@@ -33,7 +46,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid photo metadata." }, { status: 400 });
     }
 
-    if (!Number.isFinite(incoming.width) || !Number.isFinite(incoming.height) || !["single", "strip"].includes(incoming.kind)) {
+    if (!incoming || !Number.isFinite(incoming.width) || incoming.width < 1 || !Number.isFinite(incoming.height) || incoming.height < 1 || !["single", "strip"].includes(incoming.kind)) {
       return NextResponse.json({ error: "Invalid photo metadata." }, { status: 400 });
     }
 
@@ -51,7 +64,8 @@ export async function POST(request: Request) {
       createdAt: photo.createdAt,
     });
   } catch (error) {
-    console.error(error);
-    return NextResponse.json({ error: "Could not save the photo." }, { status: 500 });
+    const code = redisErrorCode(error);
+    console.error("[photos:save]", code);
+    return NextResponse.json({ error: "Could not save the photo. Please try again.", code }, { status: 503 });
   }
 }

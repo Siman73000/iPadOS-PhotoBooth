@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
+import { PHOTO_MAX_BYTES } from "@/lib/photo-limits";
 
 type Mode = "single" | "strip";
 type Screen = "home" | "choose" | "camera" | "review" | "qr" | "error";
@@ -28,22 +29,29 @@ async function canvasToJpeg(canvas: HTMLCanvasElement, quality = 0.9) {
   return blob;
 }
 
-async function compressCanvas(canvas: HTMLCanvasElement) {
-  let quality = 0.9;
-  let blob = await canvasToJpeg(canvas, quality);
-
-  while (blob.size > 4_000_000 && quality > 0.58) {
-    quality -= 0.06;
-    blob = await canvasToJpeg(canvas, quality);
+async function compressCanvas(canvas: HTMLCanvasElement, maxBytes = PHOTO_MAX_BYTES) {
+  for (let attempt = 0; attempt < 7; attempt++) {
+    for (const quality of [0.9, 0.82, 0.74, 0.65, 0.55]) {
+      const blob = await canvasToJpeg(canvas, quality);
+      if (blob.size <= maxBytes) return blob;
+    }
+    const smaller = document.createElement("canvas");
+    smaller.width = Math.max(1, Math.floor(canvas.width * 0.8));
+    smaller.height = Math.max(1, Math.floor(canvas.height * 0.8));
+    const ctx = smaller.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable.");
+    ctx.drawImage(canvas, 0, 0, smaller.width, smaller.height);
+    canvas = smaller;
   }
-
-  return blob;
+  throw new Error("Photo exceeds the upload size limit.");
 }
 
 export default function PhotoBooth() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const captureLockRef = useRef(false);
+  const uploadLockRef = useRef(false);
+  const photoBlobRef = useRef<Blob | null>(null);
 
   const [screen, setScreen] = useState<Screen>("home");
   const [mode, setMode] = useState<Mode>("single");
@@ -54,6 +62,8 @@ export default function PhotoBooth() {
   const [savedPhoto, setSavedPhoto] = useState<SavedPhoto | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [uploadError, setUploadError] = useState(false);
 
   const openCamera = useCallback(async () => {
     setCameraError(null);
@@ -106,6 +116,8 @@ export default function PhotoBooth() {
     streamRef.current = null;
     setCountdown(null);
     setSavedPhoto(null);
+    photoBlobRef.current = null;
+    setUploadError(false);
     setMessage(null);
     setCameraError(null);
     setScreen("home");
@@ -137,6 +149,7 @@ export default function PhotoBooth() {
     if (captureLockRef.current) return;
     captureLockRef.current = true;
     setMessage(null);
+    setUploadError(false);
 
     try {
       const canvases: HTMLCanvasElement[] = [];
@@ -158,6 +171,7 @@ export default function PhotoBooth() {
 
       if (canvases.length === 1) {
         const blob = await compressCanvas(canvases[0]);
+        photoBlobRef.current = blob;
         const localUrl = URL.createObjectURL(blob);
         if (previewUrl) URL.revokeObjectURL(previewUrl);
         setPreviewUrl(localUrl);
@@ -165,6 +179,7 @@ export default function PhotoBooth() {
       } else {
         const strip = buildPhotoStrip(canvases);
         const blob = await compressCanvas(strip);
+        photoBlobRef.current = blob;
         const localUrl = URL.createObjectURL(blob);
         if (previewUrl) URL.revokeObjectURL(previewUrl);
         setPreviewUrl(localUrl);
@@ -218,36 +233,70 @@ export default function PhotoBooth() {
   };
 
   const uploadPhoto = useCallback(async () => {
-    if (!previewUrl) throw new Error("No photo ready.");
+    if (uploadLockRef.current || !previewUrl || !photoBlobRef.current) return;
+    uploadLockRef.current = true;
+    setIsSaving(true);
+    setUploadError(false);
     setMessage("Saving your photo…");
-
-    const response = await fetch(previewUrl);
-    const blob = await response.blob();
-    const image = new Image();
-    const imageLoaded = new Promise<void>((resolve, reject) => {
-      image.onload = () => resolve();
-      image.onerror = () => reject(new Error("Could not inspect photo."));
-    });
-    image.src = previewUrl;
-    await imageLoaded;
-
-    const upload = await fetch("/api/photos", {
-      method: "POST",
-      headers: {
-        "Content-Type": "image/jpeg",
-        "X-Photo-Metadata": JSON.stringify({ width: image.naturalWidth, height: image.naturalHeight, kind: mode }),
-      },
-      body: blob,
-    });
-
-    const data = await upload.json();
-    if (!upload.ok) throw new Error(data.error ?? "Could not save photo.");
-
-    setSavedPhoto({ id: data.id, downloadUrl: data.downloadUrl });
-    setMessage(null);
-    stopTracks(streamRef.current);
-    streamRef.current = null;
-    setScreen("qr");
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 28000);
+    try {
+      let blob = photoBlobRef.current;
+      const image = new Image();
+      const imageLoaded = new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve();
+        image.onerror = () => reject(new Error("Could not inspect photo."));
+      });
+      image.src = previewUrl;
+      await imageLoaded;
+      let width = image.naturalWidth;
+      let height = image.naturalHeight;
+      const limits = await fetch("/api/photos", { cache: "no-store", signal: controller.signal });
+      if (!limits.ok) throw new Error(`Could not reach photo service (HTTP ${limits.status}).`);
+      const { maxPhotoBytes } = await limits.json();
+      if (Number.isSafeInteger(maxPhotoBytes) && maxPhotoBytes > 0 && blob.size > maxPhotoBytes) {
+        const canvas = document.createElement("canvas");
+        canvas.width = width; canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Canvas unavailable.");
+        ctx.drawImage(image, 0, 0);
+        blob = await compressCanvas(canvas, maxPhotoBytes);
+        const resized = new Image();
+        const url = URL.createObjectURL(blob);
+        try {
+          await new Promise<void>((resolve, reject) => {
+            resized.onload = () => resolve();
+            resized.onerror = () => reject(new Error("Could not inspect compressed photo."));
+            resized.src = url;
+          });
+          width = resized.naturalWidth; height = resized.naturalHeight;
+        } finally { URL.revokeObjectURL(url); }
+      }
+      const upload = await fetch("/api/photos", {
+        method: "POST",
+        headers: { "Content-Type": "image/jpeg", "X-Photo-Metadata": JSON.stringify({ width, height, kind: mode }) },
+        body: blob,
+        signal: controller.signal,
+      });
+      const data = await upload.json().catch(() => null);
+      if (!upload.ok) {
+        const reason = data?.error ?? (upload.status === 413 ? "Photo exceeds the hosting upload limit." : `Photo upload failed (HTTP ${upload.status}).`);
+        throw new Error(data?.code ? `${reason} (${data.code})` : reason);
+      }
+      if (typeof data?.id !== "string" || typeof data?.downloadUrl !== "string") throw new Error("Invalid response from photo service.");
+      setSavedPhoto({ id: data.id, downloadUrl: data.downloadUrl });
+      setMessage(null);
+      stopTracks(streamRef.current);
+      streamRef.current = null;
+      setScreen("qr");
+    } catch (error) {
+      setUploadError(true);
+      setMessage(controller.signal.aborted ? "The upload timed out. Your photo is still here. Please retry." : `${error instanceof Error ? error.message : "Could not save photo."} Your photo is still here.`);
+    } finally {
+      window.clearTimeout(timer);
+      uploadLockRef.current = false;
+      setIsSaving(false);
+    }
   }, [mode, previewUrl]);
 
   const start = async (selectedMode: Mode) => {
@@ -305,10 +354,10 @@ export default function PhotoBooth() {
             <h2 className="review-title">Looks good?</h2>
             <p className="review-copy">Keep it to get a QR code you can scan with your phone.</p>
             <div className="action-row">
-              <button className="secondary-button" onClick={() => { setScreen("camera"); void openCamera(); }}>RETAKE</button>
-              <button className="primary-button" style={{ minWidth: 0, marginTop: 0, minHeight: 66, borderRadius: 22, fontSize: 20 }} onClick={() => void uploadPhoto()}>KEEP &amp; GET QR CODE</button>
+              <button className="secondary-button" disabled={isSaving} onClick={() => { setMessage(null); setUploadError(false); stopTracks(streamRef.current); streamRef.current = null; setScreen("camera"); void openCamera(); }}>RETAKE</button>
+              <button className="primary-button" style={{ minWidth: 0, marginTop: 0, minHeight: 66, borderRadius: 22, fontSize: 20 }} disabled={isSaving} onClick={() => void uploadPhoto()}>{isSaving ? "SAVING…" : uploadError ? "RETRY SAVE" : "KEEP & GET QR CODE"}</button>
             </div>
-            {message && <p style={{ marginTop: 16, color: "var(--muted)", textAlign: "center" }}>{message}</p>}
+            {message && <p role={uploadError ? "alert" : "status"} style={{ marginTop: 16, color: uploadError ? "#a32626" : "var(--muted)", textAlign: "center" }}>{message}</p>}
           </div>
         </section>
       )}
