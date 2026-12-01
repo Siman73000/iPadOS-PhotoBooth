@@ -220,7 +220,7 @@ export default function PhotoBooth() {
     ctx.fillStyle = "#173d6b";
     ctx.textAlign = "center";
     ctx.font = "700 36px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
-    ctx.fillText("OUR WEDDING", width / 2, height - 105);
+    ctx.fillText("Mr. & Mrs. Hamilton 2026", width / 2, height - 105);
     ctx.fillStyle = "#6b7d96";
     ctx.font = "500 24px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
     ctx.fillText(new Date().toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" }), width / 2, height - 66);
