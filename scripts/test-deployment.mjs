@@ -19,11 +19,22 @@ const uploadText = await upload.text();
 assert.ok(upload.ok, `Upload failed: ${upload.status} ${uploadText}`);
 const saved = JSON.parse(uploadText);
 assert.match(saved.id, /^[a-f0-9-]{36}$/i);
-assert.equal(saved.downloadUrl, `/api/photos/${saved.id}`);
+const guestUrl = new URL(saved.downloadUrl);
+assert.equal(guestUrl.origin, new URL(process.env.PUBLIC_PHOTO_BASE_URL || base).origin, 'QR must use the public production origin; run the test against that domain');
+assert.equal(guestUrl.pathname, `/api/photos/${saved.id}`);
+assert.equal(guestUrl.searchParams.get('download'), '1');
 console.log('Redis write succeeded:', saved.id);
-const download = await request(saved.downloadUrl);
+// No cookies or protection bypass tokens, exactly like a guest opening a QR code.
+const download = await request(saved.downloadUrl, { redirect: 'manual' });
 assert.ok(download.ok, `Download failed: ${download.status}`);
 assert.match(download.headers.get('content-type') ?? '', /^image\/jpeg/i);
+assert.match(download.headers.get('content-disposition') ?? '', /^attachment;.*\.jpg"/i);
 assert.deepEqual(Buffer.from(await download.arrayBuffer()), jpeg);
 console.log('Redis read succeeded: returned JPEG is byte-for-byte identical.');
 console.log('Test photo:', new URL(saved.downloadUrl, url).href);
+
+const inline = await request(`/api/photos/${saved.id}`, { redirect: "manual" });
+assert.ok(inline.ok, `Legacy photo URL failed: ${inline.status}`);
+assert.match(inline.headers.get("content-disposition") ?? "", /^inline;/i);
+assert.deepEqual(Buffer.from(await inline.arrayBuffer()), jpeg);
+console.log("Legacy inline retrieval succeeded.");

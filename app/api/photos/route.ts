@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { savePhoto } from "@/lib/photo-store";
 import { redisErrorCode } from "@/lib/redis";
+import { getPublicPhotoOrigin, photoDownloadUrl } from "@/lib/photo-download";
 import { PHOTO_MAX_BYTES } from "@/lib/photo-limits";
 
 export const runtime = "nodejs";
@@ -50,6 +51,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid photo metadata." }, { status: 400 });
     }
 
+    // Validate the guest URL before writing, so a configuration error does not create an orphan photo.
+    let publicOrigin: string;
+    try {
+      publicOrigin = getPublicPhotoOrigin(request.url);
+    } catch {
+      console.error("[photos:save] PHOTO_PUBLIC_URL");
+      return NextResponse.json({ error: "The public photo download domain is not configured correctly.", code: "PHOTO_PUBLIC_URL" }, { status: 503 });
+    }
+
     const photo = await savePhoto(body, {
       contentType: "image/jpeg",
       size: body.byteLength,
@@ -60,7 +70,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       id: photo.id,
-      downloadUrl: `/api/photos/${photo.id}`,
+      downloadUrl: photoDownloadUrl(publicOrigin, photo.id),
       createdAt: photo.createdAt,
     });
   } catch (error) {

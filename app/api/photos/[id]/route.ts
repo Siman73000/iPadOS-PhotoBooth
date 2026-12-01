@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { getPhoto } from "@/lib/photo-store";
+import { photoDisposition } from "@/lib/photo-download";
 import { redisErrorCode } from "@/lib/redis";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
-export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await context.params;
     if (!/^[a-f0-9-]{36}$/i.test(id)) return new NextResponse("Not found", { status: 404 });
@@ -19,8 +20,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       headers: {
         "Content-Type": photo.meta.contentType,
         "Content-Length": String(photo.bytes.byteLength),
-        "Cache-Control": "public, max-age=31536000, immutable",
-        "Content-Disposition": `inline; filename="wedding-photo-${photo.meta.id}.jpg"`,
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": photoDisposition(request.url, id),
       },
     });
   } catch (error) {

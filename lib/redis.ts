@@ -1,5 +1,6 @@
 import { createClient, RESP_TYPES } from "redis";
 
+// Infer the exact concrete client, including RESP version and type mapping.
 type RedisClient = ReturnType<typeof newClient>;
 type RedisState = { client?: RedisClient; pending?: Promise<RedisClient> };
 const g = globalThis as typeof globalThis & { photoBoothRedis?: RedisState };
@@ -66,7 +67,7 @@ export async function getRedis(): Promise<RedisClient> {
   state.client = undefined;
   const client = newClient();
   state.client = client;
-  state.pending = bounded(client, async () => {
+  const pending = bounded(client, async () => {
     await client.connect();
     return client;
   }).catch((error) => {
@@ -74,7 +75,8 @@ export async function getRedis(): Promise<RedisClient> {
     try { if (client.isOpen) client.destroy(); } catch { /* already closed */ }
     throw error;
   }).finally(() => { state.pending = undefined; });
-  return state.pending;
+  state.pending = pending;
+  return pending;
 }
 
 export async function redisCommand<T>(action: (client: RedisClient) => Promise<T>): Promise<T> {

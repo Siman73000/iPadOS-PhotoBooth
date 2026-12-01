@@ -12,7 +12,7 @@ An iPad-first wedding photo booth built with Next.js, Safari camera APIs, Vercel
 - JPEG compression before upload
 - Photos stored directly in Redis as atomic binary records
 - QR code generated in the browser for every saved photo
-- QR destination serves the photo from Redis as a downloadable/viewable JPEG
+- QR destination uses the public production domain and serves the JPEG as a download
 - Automatic return to the welcome screen after 30 seconds
 - No audio, no printer, no guest login
 
@@ -26,6 +26,17 @@ An iPad-first wedding photo booth built with Next.js, Safari camera APIs, Vercel
 6. Add the site to the iPad Home Screen for a more app-like booth experience.
 
 The application uses `node-redis` and expects a standard Redis connection URL. Use the exact connection string supplied by Redis Cloud, with TLS (`rediss://`) when enabled.
+
+### Public guest QR downloads (required before the wedding)
+
+- In Vercel, open the project’s Domains page and copy its stable production domain (not the unique URL shown for an individual deployment).
+- In Security / Settings > Deployment Protection, choose Standard Protection so the production domain is public while preview/deployment URLs remain protected. If All Deployments is enabled, change the scope or the production domain will still require a login. Do not place a Vercel bypass secret in a QR code.
+- Set `PUBLIC_PHOTO_BASE_URL` in Production to the full public origin, for example `https://your-project.vercel.app`, then redeploy. If omitted, the server uses Vercel’s `VERCEL_PROJECT_PRODUCTION_URL` system variable. Outside Vercel, local development defaults to the request origin.
+- Open the public production domain on the iPad (not a preview deployment). Production and preview databases can differ. A photo saved in a different database will not be available through the production domain.
+- New QR codes point to `/api/photos/<uuid>?download=1`. The server returns `Content-Disposition: attachment` and the original JPEG bytes. Existing URLs without the query parameter remain inline for compatibility. Old printed QR codes pointing to protected domains cannot be changed by this update.
+- Guests may need to approve a download. iPhone Safari typically saves downloads in Files; use Share > Save Image to put the JPEG into Photos. Websites cannot silently write to the camera roll.
+- Confirm the QR works on a phone that is not signed into Vercel. Run `npm run test:deployment -- https://your-public-production-domain` to verify that the URL returns the correct attachment without redirects and that its bytes match the uploaded JPEG.
+- Public production access also exposes the existing unauthenticated upload endpoint; restrict uploads separately before public use. Anyone with a photo's UUID link can retrieve it. Set a retention period if appropriate.
 
 ## Local development
 

@@ -15,10 +15,6 @@ type SavedPhoto = {
 const DEFAULT_SHOTS = 3;
 const COUNTDOWN_SECONDS = 3;
 
-function getAbsoluteUrl(path: string) {
-  return `${window.location.origin}${path}`;
-}
-
 function stopTracks(stream: MediaStream | null) {
   stream?.getTracks().forEach((track) => track.stop());
 }
@@ -366,9 +362,9 @@ export default function PhotoBooth() {
         <section className="screen qr-screen">
           <div className="qr-card">
             <h2 className="qr-title">Your photo is ready!</h2>
-            <p className="qr-copy">Scan this QR code with your phone to view and download your photo.</p>
-            <div className="qr-frame"><QRCodeSVG value={getAbsoluteUrl(savedPhoto.downloadUrl)} size={320} level="M" includeMargin fgColor="#102c50" bgColor="#ffffff" /></div>
-            <p className="qr-note">You can hold your phone camera over the code. No app required.</p>
+            <p className="qr-copy">Scan this QR code with your phone to download your photo.</p>
+            <div className="qr-frame"><QRCodeSVG value={savedPhoto.downloadUrl} size={320} level="M" includeMargin fgColor="#102c50" bgColor="#ffffff" /></div>
+            <p className="qr-note">Open the link with your phone camera and confirm the download if prompted. On iPhone, open the JPEG in Files and use Share → Save Image to add it to Photos.</p>
             <p className="auto-return">Returning to the welcome screen automatically…</p>
           </div>
         </section>
